@@ -193,6 +193,10 @@ export class CustomizeView extends LitElement {
         isRestoring: { type: Boolean },
         clearStatusMessage: { type: String },
         clearStatusType: { type: String },
+        // Provider management
+        providerCredentials: { type: Object },
+        providerAssignments: { type: Object },
+        activeProviderTab: { type: String },
     };
 
     constructor() {
@@ -216,6 +220,9 @@ export class CustomizeView extends LitElement {
         this.audioMode = 'speaker_only';
         this.customPrompt = '';
         this.theme = 'dark';
+        this.providerCredentials = { google: [], cloudflare: [], sarvam: [] };
+        this.providerAssignments = { audio: { provider: 'google' }, image: { provider: 'google' }, text: { provider: 'google' } };
+        this.activeProviderTab = 'google';
         this._loadFromStorage();
     }
 
@@ -225,7 +232,11 @@ export class CustomizeView extends LitElement {
 
     async _loadFromStorage() {
         try {
-            const [prefs, keybinds] = await Promise.all([cheatingDaddy.storage.getPreferences(), cheatingDaddy.storage.getKeybinds()]);
+            const [prefs, keybinds, providers] = await Promise.all([
+                cheatingDaddy.storage.getPreferences(),
+                cheatingDaddy.storage.getKeybinds(),
+                cheatingDaddy.storage.getProviders().catch(() => null),
+            ]);
             this.googleSearchEnabled = prefs.googleSearchEnabled ?? true;
             this.backgroundTransparency = prefs.backgroundTransparency ?? 0.8;
             this.fontSize = prefs.fontSize ?? 20;
@@ -234,6 +245,10 @@ export class CustomizeView extends LitElement {
             this.theme = prefs.theme ?? 'dark';
             if (keybinds) {
                 this.keybinds = { ...this.getDefaultKeybinds(), ...keybinds };
+            }
+            if (providers) {
+                this.providerCredentials = providers.credentials || this.providerCredentials;
+                this.providerAssignments = providers.assignments || this.providerAssignments;
             }
             this.updateBackgroundAppearance();
             this.updateFontSize();
@@ -580,9 +595,9 @@ export class CustomizeView extends LitElement {
                             <option value="both">Both Speaker and Microphone</option>
                         </select>
                     </div>
-                    ${this.audioMode !== 'speaker_only' ? html`
-                        <div class="warning-callout">May cause unexpected behavior. Only change this if you know what you're doing.</div>
-                    ` : ''}
+                    ${this.audioMode !== 'speaker_only'
+                        ? html` <div class="warning-callout">May cause unexpected behavior. Only change this if you know what you're doing.</div> `
+                        : ''}
                     <div class="form-group">
                         <label class="form-label">Image Quality</label>
                         <select class="control" .value=${this.selectedImageQuality} @change=${this.handleImageQualitySelect}>
@@ -662,20 +677,22 @@ export class CustomizeView extends LitElement {
         return html`
             <section class="surface">
                 <div class="surface-title">Keyboard Shortcuts</div>
-                ${this.getKeybindActions().map(action => html`
-                    <div class="keybind-row">
-                        <span class="keybind-name">${action.name}</span>
-                        <input
-                            type="text"
-                            class="control keybind-input"
-                            .value=${this.keybinds[action.key]}
-                            data-action=${action.key}
-                            @keydown=${this.handleKeybindInput}
-                            @focus=${this.handleKeybindFocus}
-                            readonly
-                        />
-                    </div>
-                `)}
+                ${this.getKeybindActions().map(
+                    action => html`
+                        <div class="keybind-row">
+                            <span class="keybind-name">${action.name}</span>
+                            <input
+                                type="text"
+                                class="control keybind-input"
+                                .value=${this.keybinds[action.key]}
+                                data-action=${action.key}
+                                @keydown=${this.handleKeybindInput}
+                                @focus=${this.handleKeybindFocus}
+                                readonly
+                            />
+                        </div>
+                    `
+                )}
                 <div style="margin-top: var(--space-sm);">
                     <button class="control" style="width:auto;padding:8px 10px;" @click=${this.resetKeybinds}>Reset to defaults</button>
                 </div>
@@ -695,9 +712,224 @@ export class CustomizeView extends LitElement {
                         ${this.isClearing ? 'Clearing...' : 'Delete all data'}
                     </button>
                 </div>
-                ${this.clearStatusMessage ? html`
-                    <div class="status ${this.clearStatusType === 'success' ? 'success' : 'error'}">${this.clearStatusMessage}</div>
-                ` : ''}
+                ${this.clearStatusMessage
+                    ? html` <div class="status ${this.clearStatusType === 'success' ? 'success' : 'error'}">${this.clearStatusMessage}</div> `
+                    : ''}
+            </section>
+        `;
+    }
+
+    // ─── Provider Management UI ───────────────────────────────────
+
+    _getProviderLabel(p) {
+        return { google: 'Google Gemini', cloudflare: 'Cloudflare AI', sarvam: 'Sarvam AI' }[p] || p;
+    }
+
+    _getCapabilityProviders(capability) {
+        // Only Google supports live audio streaming
+        if (capability === 'audio') return ['google'];
+        // Cloudflare is text-only; Sarvam supports vision
+        if (capability === 'image') return ['google', 'sarvam'];
+        return ['google', 'cloudflare', 'sarvam'];
+    }
+
+    _getCredentialFields(provider) {
+        switch (provider) {
+            case 'google':
+                return [{ key: 'apiKey', label: 'API Key', type: 'password' }];
+            case 'cloudflare':
+                return [
+                    { key: 'accountId', label: 'Account ID', type: 'text' },
+                    { key: 'apiToken', label: 'API Token', type: 'password' },
+                ];
+            case 'sarvam':
+                return [{ key: 'apiKey', label: 'API Subscription Key', type: 'password' }];
+            default:
+                return [];
+        }
+    }
+
+    async _addCredential(provider) {
+        const fields = this._getCredentialFields(provider);
+        const cred = { isActive: true, limits: {} };
+        for (const f of fields) {
+            const el = this.shadowRoot.querySelector(`#new-${provider}-${f.key}`);
+            if (!el || !el.value.trim()) return;
+            cred[f.key] = el.value.trim();
+        }
+        const nameEl = this.shadowRoot.querySelector(`#new-${provider}-name`);
+        if (nameEl && nameEl.value.trim()) cred.name = nameEl.value.trim();
+
+        const res = await cheatingDaddy.storage.addProviderCredential(provider, cred);
+        if (res.success) {
+            if (!this.providerCredentials[provider]) this.providerCredentials[provider] = [];
+            cred.id = res.id;
+            this.providerCredentials[provider] = [...this.providerCredentials[provider], cred];
+            this.requestUpdate();
+            // Clear inputs
+            for (const f of fields) {
+                const el = this.shadowRoot.querySelector(`#new-${provider}-${f.key}`);
+                if (el) el.value = '';
+            }
+            if (nameEl) nameEl.value = '';
+        }
+    }
+
+    async _removeCredential(provider, id) {
+        const res = await cheatingDaddy.storage.removeProviderCredential(provider, id);
+        if (res.success) {
+            this.providerCredentials[provider] = this.providerCredentials[provider].filter(c => c.id !== id);
+            this.requestUpdate();
+        }
+    }
+
+    async _setAssignment(capability, provider) {
+        const fallback = [provider];
+        await cheatingDaddy.storage.setProviderAssignment(capability, provider, { mode: 'rotate', fallback });
+        this.providerAssignments = { ...this.providerAssignments, [capability]: { provider } };
+        this.requestUpdate();
+    }
+
+    renderProviderTabs() {
+        const providers = ['google', 'cloudflare', 'sarvam'];
+        return html`
+            <div style="display:flex;gap:8px;margin-bottom:12px;">
+                ${providers.map(
+                    p => html`
+                        <button
+                            class="control ${this.activeProviderTab === p ? 'active-tab' : ''}"
+                            style="width:auto;padding:6px 12px;font-size:var(--font-size-xs);"
+                            @click=${() => {
+                                this.activeProviderTab = p;
+                                this.requestUpdate();
+                            }}
+                        >
+                            ${this._getProviderLabel(p)}
+                        </button>
+                    `
+                )}
+            </div>
+        `;
+    }
+
+    renderCredentialList(provider) {
+        const creds = this.providerCredentials[provider] || [];
+        return html`
+            <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px;">
+                ${creds.map(
+                    c => html`
+                        <div
+                            style="display:flex;align-items:center;justify-content:space-between;padding:8px 10px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg-elevated);"
+                        >
+                            <div style="display:flex;flex-direction:column;gap:2px;overflow:hidden;">
+                                <span
+                                    style="font-size:var(--font-size-sm);color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"
+                                >
+                                    ${c.name || 'Unnamed'}
+                                    ${c.isActive === false ? html`<span style="color:var(--danger);font-size:10px;">(inactive)</span>` : ''}
+                                </span>
+                                <span style="font-size:var(--font-size-xs);color:var(--text-muted);font-family:var(--font-mono);">
+                                    ${provider === 'cloudflare' ? `${c.accountId?.slice(0, 8)}...` : `${c.apiKey?.slice(0, 8)}...`}
+                                </span>
+                            </div>
+                            <button
+                                class="control"
+                                style="width:auto;padding:4px 8px;font-size:var(--font-size-xs);color:var(--danger);background:transparent;border:1px solid var(--danger);"
+                                @click=${() => this._removeCredential(provider, c.id)}
+                            >
+                                Remove
+                            </button>
+                        </div>
+                    `
+                )}
+                ${creds.length === 0
+                    ? html`<div style="font-size:var(--font-size-xs);color:var(--text-muted);padding:8px;">No credentials added yet.</div>`
+                    : ''}
+            </div>
+        `;
+    }
+
+    renderCredentialForm(provider) {
+        const fields = this._getCredentialFields(provider);
+        return html`
+            <div style="display:flex;flex-direction:column;gap:8px;padding:10px;border:1px dashed var(--border);border-radius:var(--radius-sm);">
+                <div style="font-size:var(--font-size-xs);color:var(--text-secondary);font-weight:var(--font-weight-medium);">Add new credential</div>
+                <input
+                    class="control"
+                    id="new-${provider}-name"
+                    type="text"
+                    placeholder="Label (e.g. Personal Account)"
+                    style="font-size:var(--font-size-sm);"
+                />
+                ${fields.map(
+                    f => html`
+                        <input
+                            class="control"
+                            id="new-${provider}-${f.key}"
+                            type="${f.type}"
+                            placeholder="${f.label}"
+                            style="font-size:var(--font-size-sm);"
+                        />
+                    `
+                )}
+                <button
+                    class="control"
+                    style="width:auto;padding:6px 10px;font-size:var(--font-size-sm);"
+                    @click=${() => this._addCredential(provider)}
+                >
+                    Add Credential
+                </button>
+            </div>
+        `;
+    }
+
+    renderCapabilityAssignments() {
+        const capabilities = [
+            { key: 'audio', name: 'Audio Transcription', note: 'Live audio + speaker diarization — Google only' },
+            { key: 'image', name: 'Image / Screenshot', note: 'Vision analysis — Google + Sarvam' },
+            { key: 'text', name: 'Text / Intelligence', note: 'Answer generation — Google + Cloudflare + Sarvam' },
+        ];
+        return html`
+            <div style="display:flex;flex-direction:column;gap:10px;">
+                ${capabilities.map(
+                    cap => html`
+                        <div
+                            style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px solid var(--border);"
+                        >
+                            <div style="display:flex;flex-direction:column;gap:2px;">
+                                <span style="font-size:var(--font-size-sm);color:var(--text-primary);">${cap.name}</span>
+                                <span style="font-size:var(--font-size-xs);color:var(--text-muted);">${cap.note}</span>
+                            </div>
+                            <select
+                                class="control"
+                                style="width:140px;font-size:var(--font-size-sm);"
+                                .value=${this.providerAssignments[cap.key]?.provider || 'google'}
+                                @change=${e => this._setAssignment(cap.key, e.target.value)}
+                            >
+                                ${this._getCapabilityProviders(cap.key).map(p => html`<option value=${p}>${this._getProviderLabel(p)}</option>`)}
+                            </select>
+                        </div>
+                    `
+                )}
+            </div>
+        `;
+    }
+
+    renderProviderSection() {
+        return html`
+            <section class="surface">
+                <div class="surface-title">AI Providers</div>
+                <div class="form-grid">
+                    <div class="form-group">
+                        <label class="form-label">Capability Routing</label>
+                        ${this.renderCapabilityAssignments()}
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">Provider Credentials</label>
+                        ${this.renderProviderTabs()} ${this.renderCredentialList(this.activeProviderTab)}
+                        ${this.renderCredentialForm(this.activeProviderTab)}
+                    </div>
+                </div>
             </section>
         `;
     }
@@ -707,11 +939,8 @@ export class CustomizeView extends LitElement {
             <div class="unified-page">
                 <div class="unified-wrap">
                     <div class="page-title">Settings</div>
-                    ${this.renderAudioSection()}
-                    ${this.renderLanguageSection()}
-                    ${this.renderAppearanceSection()}
-                    ${this.renderKeyboardSection()}
-                    ${this.renderPrivacySection()}
+                    ${this.renderProviderSection()} ${this.renderAudioSection()} ${this.renderLanguageSection()} ${this.renderAppearanceSection()}
+                    ${this.renderKeyboardSection()} ${this.renderPrivacySection()}
                 </div>
             </div>
         `;

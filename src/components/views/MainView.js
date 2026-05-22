@@ -56,13 +56,17 @@ export class MainView extends LitElement {
             border: 1px solid rgba(59, 130, 246, 0.45);
             background: linear-gradient(135deg, rgba(59, 130, 246, 0.12) 0%, rgba(139, 92, 246, 0.09) 100%);
             cursor: pointer;
-            transition: border-color 0.2s, background 0.2s;
+            transition:
+                border-color 0.2s,
+                background 0.2s;
         }
 
         .cloud-promo:hover {
             border-color: rgba(59, 130, 246, 0.65);
             background: linear-gradient(135deg, rgba(59, 130, 246, 0.16) 0%, rgba(139, 92, 246, 0.12) 100%);
-            box-shadow: 0 0 20px rgba(59, 130, 246, 0.15), 0 0 40px rgba(139, 92, 246, 0.08);
+            box-shadow:
+                0 0 20px rgba(59, 130, 246, 0.15),
+                0 0 40px rgba(139, 92, 246, 0.08);
         }
 
         .cloud-promo-glow {
@@ -119,7 +123,9 @@ export class MainView extends LitElement {
             letter-spacing: 0.5px;
         }
 
-        input, select, textarea {
+        input,
+        select,
+        textarea {
             background: var(--bg-elevated);
             color: var(--text-primary);
             border: 1px solid var(--border);
@@ -128,25 +134,32 @@ export class MainView extends LitElement {
             border-radius: var(--radius-sm);
             font-size: var(--font-size-sm);
             font-family: var(--font);
-            transition: border-color var(--transition), box-shadow var(--transition);
+            transition:
+                border-color var(--transition),
+                box-shadow var(--transition);
         }
 
-        input:hover:not(:focus), select:hover:not(:focus), textarea:hover:not(:focus) {
+        input:hover:not(:focus),
+        select:hover:not(:focus),
+        textarea:hover:not(:focus) {
             border-color: var(--text-muted);
         }
 
-        input:focus, select:focus, textarea:focus {
+        input:focus,
+        select:focus,
+        textarea:focus {
             outline: none;
             border-color: var(--accent);
             box-shadow: 0 0 0 1px var(--accent);
         }
 
-        input::placeholder, textarea::placeholder {
+        input::placeholder,
+        textarea::placeholder {
             color: var(--text-muted);
         }
 
         input.error {
-            border-color: var(--danger, #EF4444);
+            border-color: var(--danger, #ef4444);
         }
 
         select {
@@ -170,7 +183,8 @@ export class MainView extends LitElement {
             color: var(--text-muted);
         }
 
-        .form-hint a, .form-hint span.link {
+        .form-hint a,
+        .form-hint span.link {
             color: var(--accent);
             text-decoration: none;
             cursor: pointer;
@@ -196,7 +210,9 @@ export class MainView extends LitElement {
         }
 
         @keyframes whisper-spin {
-            to { transform: rotate(360deg); }
+            to {
+                transform: rotate(360deg);
+            }
         }
 
         /* ── Start button ── */
@@ -328,7 +344,9 @@ export class MainView extends LitElement {
             border: 1px solid var(--border);
             background: var(--bg-elevated);
             cursor: pointer;
-            transition: border-color 0.2s, background 0.2s;
+            transition:
+                border-color 0.2s,
+                background 0.2s;
         }
 
         .mode-card:hover {
@@ -494,6 +512,17 @@ export class MainView extends LitElement {
         _openaiKey: { state: true },
         _tokenError: { state: true },
         _keyError: { state: true },
+        // Cloudflare / Sarvam provider state
+        _cloudflareAccountId: { state: true },
+        _cloudflareApiToken: { state: true },
+        _cloudflareCredId: { state: true },
+        _sarvamKey: { state: true },
+        _sarvamCredId: { state: true },
+        // Bulk paste state
+        _cloudflareBulkText: { state: true },
+        _sarvamBulkText: { state: true },
+        _providerCounts: { state: true },
+        _bulkAddStatus: { state: true },
         // Local AI state
         _ollamaHost: { state: true },
         _ollamaModel: { state: true },
@@ -517,6 +546,15 @@ export class MainView extends LitElement {
         this._openaiKey = '';
         this._tokenError = false;
         this._keyError = false;
+        this._cloudflareAccountId = '';
+        this._cloudflareApiToken = '';
+        this._cloudflareCredId = null;
+        this._sarvamKey = '';
+        this._sarvamCredId = null;
+        this._cloudflareBulkText = '';
+        this._sarvamBulkText = '';
+        this._providerCounts = { google: 0, cloudflare: 0, sarvam: 0 };
+        this._bulkAddStatus = '';
         this._showLocalHelp = false;
         this._ollamaHost = 'http://127.0.0.1:11434';
         this._ollamaModel = 'llama3.1';
@@ -533,9 +571,10 @@ export class MainView extends LitElement {
 
     async _loadFromStorage() {
         try {
-            const [prefs, creds] = await Promise.all([
+            const [prefs, creds, providers] = await Promise.all([
                 cheatingDaddy.storage.getPreferences(),
                 cheatingDaddy.storage.getCredentials().catch(() => ({})),
+                cheatingDaddy.storage.getProviders().catch(() => null),
             ]);
 
             const storedMode = prefs.providerMode || 'byok';
@@ -545,11 +584,39 @@ export class MainView extends LitElement {
                 await cheatingDaddy.storage.updatePreference('providerMode', this._mode);
             }
 
-            // Load keys
+            // Load legacy keys
             this._token = creds.cloudToken || '';
-            this._geminiKey = await cheatingDaddy.storage.getApiKey().catch(() => '') || '';
-            this._groqKey = await cheatingDaddy.storage.getGroqApiKey().catch(() => '') || '';
+            this._geminiKey = (await cheatingDaddy.storage.getApiKey().catch(() => '')) || '';
+            this._groqKey = (await cheatingDaddy.storage.getGroqApiKey().catch(() => '')) || '';
             this._openaiKey = creds.openaiKey || '';
+
+            // Load provider-managed credentials
+            if (providers && providers.credentials) {
+                const googleCreds = providers.credentials.google || [];
+                if (googleCreds.length > 0 && googleCreds[0].apiKey) {
+                    this._geminiKey = googleCreds[0].apiKey;
+                }
+                const cfCreds = providers.credentials.cloudflare || [];
+                if (cfCreds.length > 0) {
+                    this._cloudflareAccountId = cfCreds[0].accountId || '';
+                    this._cloudflareApiToken = cfCreds[0].apiToken || '';
+                    this._cloudflareCredId = cfCreds[0].id || null;
+                    // Pre-fill bulk textarea with saved credentials
+                    this._cloudflareBulkText = cfCreds.map(c => `${c.accountId},${c.apiToken}`).join('\n');
+                }
+                const sarvamCreds = providers.credentials.sarvam || [];
+                if (sarvamCreds.length > 0) {
+                    this._sarvamKey = sarvamCreds[0].apiKey || '';
+                    this._sarvamCredId = sarvamCreds[0].id || null;
+                    // Pre-fill bulk textarea with saved keys
+                    this._sarvamBulkText = sarvamCreds.map(c => c.apiKey).join('\n');
+                }
+                this._providerCounts = {
+                    google: googleCreds.length,
+                    cloudflare: cfCreds.length,
+                    sarvam: sarvamCreds.length,
+                };
+            }
 
             // Load local AI settings
             this._ollamaHost = prefs.ollamaHost || 'http://127.0.0.1:11434';
@@ -593,7 +660,7 @@ export class MainView extends LitElement {
         // Mouse tracking
         this._mouseX = -1;
         this._mouseY = -1;
-        btn.addEventListener('mousemove', (e) => {
+        btn.addEventListener('mousemove', e => {
             const rect = btn.getBoundingClientRect();
             this._mouseX = (e.clientX - rect.left) / rect.width;
             this._mouseY = (e.clientY - rect.top) / rect.height;
@@ -613,7 +680,10 @@ export class MainView extends LitElement {
         const img = dCtx.createImageData(cols, rows);
         for (let i = 0; i < img.data.length; i += 4) {
             const v = Math.random() > 0.5 ? 255 : 0;
-            img.data[i] = v; img.data[i+1] = v; img.data[i+2] = v; img.data[i+3] = 255;
+            img.data[i] = v;
+            img.data[i + 1] = v;
+            img.data[i + 2] = v;
+            img.data[i + 3] = 255;
         }
         dCtx.putImageData(img, 0, 0);
 
@@ -707,6 +777,23 @@ export class MainView extends LitElement {
         this._geminiKey = val;
         this._keyError = false;
         await cheatingDaddy.storage.setApiKey(val);
+        // Sync legacy key into provider manager so Settings routing sees it
+        try {
+            const providers = await cheatingDaddy.storage.getProviders().catch(() => null);
+            const googleCreds = providers?.credentials?.google || [];
+            if (googleCreds.length > 0) {
+                await cheatingDaddy.storage.updateProviderCredential('google', googleCreds[0].id, { apiKey: val.trim() });
+            } else if (val.trim()) {
+                await cheatingDaddy.storage.addProviderCredential('google', {
+                    name: 'Default',
+                    apiKey: val.trim(),
+                    isActive: true,
+                    limits: {},
+                });
+            }
+        } catch (e) {
+            console.error('Failed to sync Gemini key to provider manager:', e);
+        }
         this.requestUpdate();
     }
 
@@ -723,6 +810,151 @@ export class MainView extends LitElement {
             await cheatingDaddy.storage.setCredentials({ ...creds, openaiKey: val });
         } catch (e) {}
         this.requestUpdate();
+    }
+
+    // ── Cloudflare / Sarvam provider helpers ──
+
+    async _saveCloudflareAccountId(val) {
+        this._cloudflareAccountId = val;
+        await this._syncCloudflareCredential();
+        this.requestUpdate();
+    }
+
+    async _saveCloudflareApiToken(val) {
+        this._cloudflareApiToken = val;
+        await this._syncCloudflareCredential();
+        this.requestUpdate();
+    }
+
+    async _syncCloudflareCredential() {
+        if (!this._cloudflareAccountId.trim() || !this._cloudflareApiToken.trim()) return;
+        if (this._cloudflareCredId) {
+            await cheatingDaddy.storage.updateProviderCredential('cloudflare', this._cloudflareCredId, {
+                accountId: this._cloudflareAccountId.trim(),
+                apiToken: this._cloudflareApiToken.trim(),
+            });
+        } else {
+            const res = await cheatingDaddy.storage.addProviderCredential('cloudflare', {
+                name: 'Default',
+                accountId: this._cloudflareAccountId.trim(),
+                apiToken: this._cloudflareApiToken.trim(),
+                isActive: true,
+                limits: {},
+            });
+            if (res && res.success) {
+                this._cloudflareCredId = res.id;
+            }
+        }
+    }
+
+    async _saveSarvamKey(val) {
+        this._sarvamKey = val;
+        await this._syncSarvamCredential();
+        this.requestUpdate();
+    }
+
+    async _syncSarvamCredential() {
+        if (!this._sarvamKey.trim()) return;
+        if (this._sarvamCredId) {
+            await cheatingDaddy.storage.updateProviderCredential('sarvam', this._sarvamCredId, {
+                apiKey: this._sarvamKey.trim(),
+            });
+        } else {
+            const res = await cheatingDaddy.storage.addProviderCredential('sarvam', {
+                name: 'Default',
+                apiKey: this._sarvamKey.trim(),
+                isActive: true,
+                limits: {},
+            });
+            if (res && res.success) {
+                this._sarvamCredId = res.id;
+            }
+        }
+    }
+
+    // ── Bulk credential helpers ──
+
+    async _refreshProviderCounts() {
+        const providers = await cheatingDaddy.storage.getProviders().catch(() => null);
+        this._providerCounts = {
+            google: (providers?.credentials?.google || []).length,
+            cloudflare: (providers?.credentials?.cloudflare || []).length,
+            sarvam: (providers?.credentials?.sarvam || []).length,
+        };
+        this.requestUpdate();
+    }
+
+    async _saveCloudflareBulk(text) {
+        const lines = text
+            .split(/\n/)
+            .map(l => l.trim())
+            .filter(Boolean);
+        if (lines.length === 0) return;
+        const providers = await cheatingDaddy.storage.getProviders().catch(() => null);
+        const existing = providers?.credentials?.cloudflare || [];
+        let added = 0;
+        for (const line of lines) {
+            const parts = line
+                .split(/,|\t/)
+                .map(p => p.trim())
+                .filter(Boolean);
+            if (parts.length < 2) continue;
+            const [accountId, apiToken] = parts;
+            if (!accountId || !apiToken) continue;
+            const dup = existing.find(c => c.accountId === accountId && c.apiToken === apiToken);
+            if (dup) continue;
+            const res = await cheatingDaddy.storage.addProviderCredential('cloudflare', {
+                name: accountId.slice(0, 8),
+                accountId,
+                apiToken,
+                isActive: true,
+                limits: {},
+            });
+            if (res && res.success) added++;
+            existing.push({ accountId, apiToken });
+        }
+        if (added > 0) {
+            this._cloudflareBulkText = '';
+            this._bulkAddStatus = `Added ${added} Cloudflare credential${added > 1 ? 's' : ''}`;
+            setTimeout(() => {
+                this._bulkAddStatus = '';
+                this.requestUpdate();
+            }, 3000);
+            await this._refreshProviderCounts();
+        }
+    }
+
+    async _saveSarvamBulk(text) {
+        const lines = text
+            .split(/\n/)
+            .map(l => l.trim())
+            .filter(Boolean);
+        if (lines.length === 0) return;
+        const providers = await cheatingDaddy.storage.getProviders().catch(() => null);
+        const existing = providers?.credentials?.sarvam || [];
+        let added = 0;
+        for (const line of lines) {
+            if (!line) continue;
+            const dup = existing.find(c => c.apiKey === line);
+            if (dup) continue;
+            const res = await cheatingDaddy.storage.addProviderCredential('sarvam', {
+                name: line.slice(0, 8),
+                apiKey: line,
+                isActive: true,
+                limits: {},
+            });
+            if (res && res.success) added++;
+            existing.push({ apiKey: line });
+        }
+        if (added > 0) {
+            this._sarvamBulkText = '';
+            this._bulkAddStatus = `Added ${added} Sarvam key${added > 1 ? 's' : ''}`;
+            setTimeout(() => {
+                this._bulkAddStatus = '';
+                this.requestUpdate();
+            }, 3000);
+            await this._refreshProviderCounts();
+        }
     }
 
     async _saveOllamaHost(val) {
@@ -783,15 +1015,51 @@ export class MainView extends LitElement {
     _renderStartButton() {
         const isMac = navigator.platform.toUpperCase().indexOf('MAC') >= 0;
 
-        const cmdIcon = html`<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M18 3a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3H6a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3h12a3 3 0 0 0 3-3 3 3 0 0 0-3-3z"/></svg>`;
-        const ctrlIcon = html`<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M6 15l6-6 6 6"/></svg>`;
-        const enterIcon = html`<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M9 10l-5 5 5 5"/><path d="M20 4v7a4 4 0 0 1-4 4H4"/></svg>`;
+        const cmdIcon = html`<svg
+            xmlns="http://www.w3.org/2000/svg"
+            width="12"
+            height="12"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="3"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+        >
+            <path
+                d="M18 3a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3H6a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3h12a3 3 0 0 0 3-3 3 3 0 0 0-3-3z"
+            />
+        </svg>`;
+        const ctrlIcon = html`<svg
+            xmlns="http://www.w3.org/2000/svg"
+            width="12"
+            height="12"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="3"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+        >
+            <path d="M6 15l6-6 6 6" />
+        </svg>`;
+        const enterIcon = html`<svg
+            xmlns="http://www.w3.org/2000/svg"
+            width="12"
+            height="12"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="3"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+        >
+            <path d="M9 10l-5 5 5 5" />
+            <path d="M20 4v7a4 4 0 0 1-4 4H4" />
+        </svg>`;
 
         return html`
-            <button
-                class="start-button ${this.isInitializing ? 'disabled' : ''}"
-                @click=${() => this._handleStart()}
-            >
+            <button class="start-button ${this.isInitializing ? 'disabled' : ''}" @click=${() => this._handleStart()}>
                 <canvas class="btn-aurora"></canvas>
                 <canvas class="btn-dither"></canvas>
                 <span class="btn-label">
@@ -821,7 +1089,12 @@ export class MainView extends LitElement {
     _renderByokMode() {
         return html`
             <div class="form-group">
-                <label class="form-label">Gemini API Key</label>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                    <label class="form-label">Gemini API Key</label>
+                    <span style="font-size:var(--font-size-xs);color:var(--text-muted);font-family:var(--font-mono);"
+                        >${this._providerCounts.google} stored</span
+                    >
+                </div>
                 <input
                     type="password"
                     placeholder="Required"
@@ -836,19 +1109,78 @@ export class MainView extends LitElement {
 
             <div class="form-group">
                 <label class="form-label">Groq API Key</label>
-                <input
-                    type="password"
-                    placeholder="Optional"
-                    .value=${this._groqKey}
-                    @input=${e => this._saveGroqKey(e.target.value)}
-                />
+                <input type="password" placeholder="Optional" .value=${this._groqKey} @input=${e => this._saveGroqKey(e.target.value)} />
                 <div class="form-hint">
                     <span class="link" @click=${() => this.onExternalLink('https://console.groq.com/keys')}>Get Groq key</span>
                 </div>
             </div>
 
-            ${this._renderStartButton()}
-            ${this._renderDivider()}
+            <div class="form-group">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                    <label class="form-label">Cloudflare Credentials</label>
+                    <span style="font-size:var(--font-size-xs);color:var(--text-muted);font-family:var(--font-mono);"
+                        >${this._providerCounts.cloudflare} stored</span
+                    >
+                </div>
+                <textarea
+                    placeholder="Paste one per line: accountId,apiToken&#10;abc123,xyz456&#10;def456,uvw789"
+                    .value=${this._cloudflareBulkText}
+                    @input=${e => {
+                        this._cloudflareBulkText = e.target.value;
+                    }}
+                    style="min-height:64px;font-size:var(--font-size-xs);font-family:var(--font-mono);"
+                ></textarea>
+                <div class="form-hint" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                    <span>
+                        <span class="link" @click=${() => this.onExternalLink('https://dash.cloudflare.com/profile/api-tokens')}
+                            >Get Cloudflare token</span
+                        >
+                        · text-only · auto-rotates on limit
+                    </span>
+                    <button
+                        class="control"
+                        style="width:auto;padding:4px 10px;font-size:var(--font-size-xs);"
+                        @click=${() => this._saveCloudflareBulk(this._cloudflareBulkText)}
+                    >
+                        Add
+                    </button>
+                </div>
+            </div>
+
+            <div class="form-group">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                    <label class="form-label">Sarvam API Keys</label>
+                    <span style="font-size:var(--font-size-xs);color:var(--text-muted);font-family:var(--font-mono);"
+                        >${this._providerCounts.sarvam} stored</span
+                    >
+                </div>
+                <textarea
+                    placeholder="Paste one API key per line"
+                    .value=${this._sarvamBulkText}
+                    @input=${e => {
+                        this._sarvamBulkText = e.target.value;
+                    }}
+                    style="min-height:64px;font-size:var(--font-size-xs);font-family:var(--font-mono);"
+                ></textarea>
+                <div class="form-hint" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                    <span>
+                        <span class="link" @click=${() => this.onExternalLink('https://dashboard.sarvam.ai')}>Get Sarvam key</span>
+                        · text + image · auto-rotates on limit
+                    </span>
+                    <button
+                        class="control"
+                        style="width:auto;padding:4px 10px;font-size:var(--font-size-xs);"
+                        @click=${() => this._saveSarvamBulk(this._sarvamBulkText)}
+                    >
+                        Add
+                    </button>
+                </div>
+            </div>
+
+            ${this._bulkAddStatus
+                ? html`<div style="font-size:var(--font-size-xs);color:var(--success-color);padding:4px 0;">${this._bulkAddStatus}</div>`
+                : ''}
+            ${this._renderStartButton()} ${this._renderDivider()}
 
             <!-- Cloud promo intentionally removed from the active UI. -->
 
@@ -875,13 +1207,15 @@ export class MainView extends LitElement {
 
             <div class="form-group">
                 <label class="form-label">Ollama Model</label>
-                <input
-                    type="text"
-                    placeholder="llama3.1"
-                    .value=${this._ollamaModel}
-                    @input=${e => this._saveOllamaModel(e.target.value)}
-                />
-                <div class="form-hint">Run <code style="font-family: var(--font-mono); font-size: 11px; background: var(--bg-elevated); padding: 1px 4px; border-radius: 3px;">ollama pull ${this._ollamaModel}</code> first</div>
+                <input type="text" placeholder="llama3.1" .value=${this._ollamaModel} @input=${e => this._saveOllamaModel(e.target.value)} />
+                <div class="form-hint">
+                    Run
+                    <code
+                        style="font-family: var(--font-mono); font-size: 11px; background: var(--bg-elevated); padding: 1px 4px; border-radius: 3px;"
+                        >ollama pull ${this._ollamaModel}</code
+                    >
+                    first
+                </div>
             </div>
 
             <div class="form-group">
@@ -889,20 +1223,20 @@ export class MainView extends LitElement {
                     <label class="form-label">Whisper Model</label>
                     ${this.whisperDownloading ? html`<div class="whisper-spinner"></div>` : ''}
                 </div>
-                <select
-                    .value=${this._whisperModel}
-                    @change=${e => this._saveWhisperModel(e.target.value)}
-                >
-                    <option value="Xenova/whisper-tiny" ?selected=${this._whisperModel === 'Xenova/whisper-tiny'}>Tiny (fastest, least accurate)</option>
+                <select .value=${this._whisperModel} @change=${e => this._saveWhisperModel(e.target.value)}>
+                    <option value="Xenova/whisper-tiny" ?selected=${this._whisperModel === 'Xenova/whisper-tiny'}>
+                        Tiny (fastest, least accurate)
+                    </option>
                     <option value="Xenova/whisper-base" ?selected=${this._whisperModel === 'Xenova/whisper-base'}>Base</option>
                     <option value="Xenova/whisper-small" ?selected=${this._whisperModel === 'Xenova/whisper-small'}>Small (recommended)</option>
-                    <option value="Xenova/whisper-medium" ?selected=${this._whisperModel === 'Xenova/whisper-medium'}>Medium (most accurate, slowest)</option>
+                    <option value="Xenova/whisper-medium" ?selected=${this._whisperModel === 'Xenova/whisper-medium'}>
+                        Medium (most accurate, slowest)
+                    </option>
                 </select>
                 <div class="form-hint">${this.whisperDownloading ? 'Downloading model...' : 'Downloaded automatically on first use'}</div>
             </div>
 
-            ${this._renderStartButton()}
-            ${this._renderDivider()}
+            ${this._renderStartButton()} ${this._renderDivider()}
 
             <!-- Cloud promo intentionally removed from the active UI. -->
 
@@ -915,24 +1249,34 @@ export class MainView extends LitElement {
     // ── Main render ──
 
     render() {
-        const helpIcon = html`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"><path d="M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0m9 5v.01" /><path d="M12 13.5a1.5 1.5 0 0 1 1-1.5a2.6 2.6 0 1 0-3-4" /></g></svg>`;
-        const closeIcon = html`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M18 6L6 18M6 6l12 12" /></svg>`;
+        const helpIcon = html`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+            <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2">
+                <path d="M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0m9 5v.01" />
+                <path d="M12 13.5a1.5 1.5 0 0 1 1-1.5a2.6 2.6 0 1 0-3-4" />
+            </g>
+        </svg>`;
+        const closeIcon = html`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+            <path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M18 6L6 18M6 6l12 12" />
+        </svg>`;
 
         return html`
             <div class="form-wrapper">
-                ${this._mode === 'local' ? html`
-                    <div class="title-row">
-                        <div class="page-title">Cheating Daddy <span class="mode-suffix">Local AI</span></div>
-                        <button class="help-btn" @click=${() => { this._showLocalHelp = !this._showLocalHelp; }}>${this._showLocalHelp ? closeIcon : helpIcon}</button>
-                    </div>
-                ` : html`
-                    <div class="page-title">
-                        ${html`Cheating Daddy <span class="mode-suffix">BYOK</span>`}
-                    </div>
-                `}
-                <div class="page-subtitle">
-                    ${this._mode === 'byok' ? 'Bring your own API keys' : 'Run models locally on your machine'}
-                </div>
+                ${this._mode === 'local'
+                    ? html`
+                          <div class="title-row">
+                              <div class="page-title">Cheating Daddy <span class="mode-suffix">Local AI</span></div>
+                              <button
+                                  class="help-btn"
+                                  @click=${() => {
+                                      this._showLocalHelp = !this._showLocalHelp;
+                                  }}
+                              >
+                                  ${this._showLocalHelp ? closeIcon : helpIcon}
+                              </button>
+                          </div>
+                      `
+                    : html` <div class="page-title">${html`Cheating Daddy <span class="mode-suffix">BYOK</span>`}</div> `}
+                <div class="page-subtitle">${this._mode === 'byok' ? 'Bring your own API keys' : 'Run models locally on your machine'}</div>
 
                 <!-- Cloud mode render branch intentionally disabled. -->
                 ${this._mode === 'byok' ? this._renderByokMode() : ''}
@@ -946,17 +1290,26 @@ export class MainView extends LitElement {
             <div class="help-content">
                 <div class="help-section">
                     <div class="help-section-title">What is Ollama?</div>
-                    <div class="help-section-text">Ollama lets you run large language models locally on your machine. Everything stays on your computer — no data leaves your device.</div>
+                    <div class="help-section-text">
+                        Ollama lets you run large language models locally on your machine. Everything stays on your computer — no data leaves your
+                        device.
+                    </div>
                 </div>
 
                 <div class="help-section">
                     <div class="help-section-title">Install Ollama</div>
-                    <div class="help-section-text">Download from <span class="help-link" @click=${() => this.onExternalLink('https://ollama.com/download')}>ollama.com/download</span> and install it.</div>
+                    <div class="help-section-text">
+                        Download from
+                        <span class="help-link" @click=${() => this.onExternalLink('https://ollama.com/download')}>ollama.com/download</span> and
+                        install it.
+                    </div>
                 </div>
 
                 <div class="help-section">
                     <div class="help-section-title">Ollama must be running</div>
-                    <div class="help-section-text">Ollama needs to be running before you start a session. If it's not running, open your terminal and type:</div>
+                    <div class="help-section-text">
+                        Ollama needs to be running before you start a session. If it's not running, open your terminal and type:
+                    </div>
                     <code class="help-code">ollama serve</code>
                 </div>
 
@@ -976,22 +1329,38 @@ export class MainView extends LitElement {
                 </div>
 
                 <div class="help-section">
-                    <div class="help-warn">Avoid "thinking" models (e.g. deepseek-r1, qwq). Local inference is already slower — a thinking model adds extra delay before responding.</div>
+                    <div class="help-warn">
+                        Avoid "thinking" models (e.g. deepseek-r1, qwq). Local inference is already slower — a thinking model adds extra delay before
+                        responding.
+                    </div>
                 </div>
 
                 <div class="help-section">
                     <div class="help-section-title">Whisper</div>
-                    <div class="help-section-text">The Whisper speech-to-text model is downloaded automatically the first time you start a session. This is a one-time download.</div>
+                    <div class="help-section-text">
+                        The Whisper speech-to-text model is downloaded automatically the first time you start a session. This is a one-time download.
+                    </div>
                 </div>
 
                 <hr class="help-divider" />
 
                 <div class="help-section">
                     <div class="help-section-title">Computer hanging or slow?</div>
-                    <div class="help-section-text">Running models locally uses a lot of RAM and CPU. If your computer slows down or freezes, it's likely the LLM. Switch back to BYOK mode if you want to use a hosted provider instead.</div>
+                    <div class="help-section-text">
+                        Running models locally uses a lot of RAM and CPU. If your computer slows down or freezes, it's likely the LLM. Switch back to
+                        BYOK mode if you want to use a hosted provider instead.
+                    </div>
                 </div>
 
-                <button class="help-cloud-btn" @click=${() => { this._showLocalHelp = false; this._saveMode('byok'); }}>Switch to BYOK</button>
+                <button
+                    class="help-cloud-btn"
+                    @click=${() => {
+                        this._showLocalHelp = false;
+                        this._saveMode('byok');
+                    }}
+                >
+                    Switch to BYOK
+                </button>
             </div>
         `;
     }

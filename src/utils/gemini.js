@@ -5,6 +5,8 @@ const { saveDebugAudio } = require('../audioUtils');
 const { getSystemPrompt } = require('./prompts');
 const { getAvailableModel, incrementLimitCount, getApiKey, getGroqApiKey, incrementCharUsage, getModelForToday } = require('../storage');
 const { connectCloud, sendCloudAudio, sendCloudText, sendCloudImage, closeCloud, isCloudActive, setOnTurnComplete } = require('./cloud');
+const providerManager = require('./providerManager');
+const { routeText, routeImage } = require('../providers');
 
 // Lazy-loaded to avoid circular dependency (localai.js imports from gemini.js)
 let _localai = null;
@@ -16,8 +18,8 @@ function getLocalAi() {
 // Provider mode: 'byok', 'cloud', or 'local'
 let currentProviderMode = 'byok';
 
-// Groq conversation history for context
-let groqConversationHistory = [];
+// Conversation history for text providers
+let textConversationHistory = [];
 
 // Conversation tracking variables
 let currentSessionId = null;
@@ -46,7 +48,6 @@ module.exports.formatSpeakerResults = formatSpeakerResults;
 let systemAudioProc = null;
 let messageBuffer = '';
 
-
 // Reconnection variables
 let isUserClosing = false;
 let sessionParams = null;
@@ -68,9 +69,7 @@ function buildContextMessage() {
 
     if (validTurns.length === 0) return null;
 
-    const contextLines = validTurns.map(turn =>
-        `[Interviewer]: ${turn.transcription.trim()}\n[Your answer]: ${turn.ai_response.trim()}`
-    );
+    const contextLines = validTurns.map(turn => `[Interviewer]: ${turn.transcription.trim()}\n[Your answer]: ${turn.ai_response.trim()}`);
 
     return `Session reconnected. Here's the conversation so far:\n\n${contextLines.join('\n\n')}\n\nContinue from here.`;
 }
@@ -81,7 +80,7 @@ function initializeNewSession(profile = null, customPrompt = null) {
     currentTranscription = '';
     conversationHistory = [];
     screenAnalysisHistory = [];
-    groqConversationHistory = [];
+    textConversationHistory = [];
     currentProfile = profile;
     currentCustomPrompt = customPrompt;
     console.log('New conversation session started:', currentSessionId, 'profile:', profile);
@@ -91,7 +90,7 @@ function initializeNewSession(profile = null, customPrompt = null) {
         sendToRenderer('save-session-context', {
             sessionId: currentSessionId,
             profile: profile,
-            customPrompt: customPrompt || ''
+            customPrompt: customPrompt || '',
         });
     }
 }
@@ -127,7 +126,7 @@ function saveScreenAnalysis(prompt, response, model) {
         timestamp: Date.now(),
         prompt: prompt,
         response: response.trim(),
-        model: model
+        model: model,
     };
 
     screenAnalysisHistory.push(analysisEntry);
@@ -139,7 +138,7 @@ function saveScreenAnalysis(prompt, response, model) {
         analysis: analysisEntry,
         fullHistory: screenAnalysisHistory,
         profile: currentProfile,
-        customPrompt: currentCustomPrompt
+        customPrompt: currentCustomPrompt,
     });
 }
 
@@ -203,19 +202,19 @@ async function getStoredSetting(key, defaultValue) {
 // helper to check if groq has been configured
 function hasGroqKey() {
     const key = getGroqApiKey();
-    return key && key.trim() != ''
+    return key && key.trim() != '';
 }
 
-function trimConversationHistoryForGemma(history, maxChars=42000) {
-    if(!history || history.length === 0) return [];
+function trimConversationHistoryForGemma(history, maxChars = 42000) {
+    if (!history || history.length === 0) return [];
     let totalChars = 0;
     const trimmed = [];
 
-    for(let i = history.length - 1; i >= 0; i--) {
+    for (let i = history.length - 1; i >= 0; i--) {
         const turn = history[i];
         const turnChars = (turn.content || '').length;
 
-        if(totalChars + turnChars > maxChars) break;
+        if (totalChars + turnChars > maxChars) break;
         totalChars += turnChars;
         trimmed.unshift(turn);
     }
@@ -226,53 +225,124 @@ function stripThinkingTags(text) {
     return text.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
 }
 
-async function sendToGroq(transcription) {
-    const groqApiKey = getGroqApiKey();
-    if (!groqApiKey) {
-        console.log('No Groq API key configured, skipping Groq response');
+function compressConversationHistory(history, keepLast = 8) {
+    if (history.length <= keepLast + 2) return history;
+    const recent = history.slice(-keepLast);
+    const old = history.slice(0, history.length - keepLast);
+    const summary = old.map(turn => `${turn.role === 'user' ? 'Q' : 'A'}: ${(turn.content || '').slice(0, 120)}`).join(' | ');
+    return [{ role: 'assistant', content: `[Earlier context summarized]: ${summary}` }, ...recent];
+}
+
+async function sendToProviderText(transcription) {
+    if (!transcription || transcription.trim() === '') {
+        console.log('Empty transcription, skipping text response');
         return;
     }
 
-    if (!transcription || transcription.trim() === '') {
-        console.log('Empty transcription, skipping Groq');
-        return;
+    textConversationHistory.push({ role: 'user', content: transcription.trim() });
+    if (textConversationHistory.length > 20) {
+        textConversationHistory = textConversationHistory.slice(-20);
     }
+
+    // Compress older turns to save input tokens on every routing
+    const compressedHistory = compressConversationHistory(textConversationHistory, 8);
+
+    const messages = [{ role: 'system', content: currentSystemPrompt || 'You are a helpful assistant.' }, ...compressedHistory];
+
+    try {
+        sendToRenderer('update-status', 'Generating response...');
+        const routed = await routeText(messages, { temperature: 0.7, maxTokens: 2048 });
+
+        let fullText = '';
+        let isFirst = true;
+
+        if (routed.stream) {
+            const reader = routed.stream.getReader();
+            const decoder = new TextDecoder();
+            let buffer = '';
+            try {
+                while (true) {
+                    const { done, value } = await reader.read();
+                    if (done) break;
+                    buffer += decoder.decode(value, { stream: true });
+                    const lines = buffer.split('\n');
+                    buffer = lines.pop() || '';
+                    for (const line of lines) {
+                        if (!line.trim() || !line.startsWith('data: ')) continue;
+                        const data = line.slice(6);
+                        if (data === '[DONE]') continue;
+                        try {
+                            const json = JSON.parse(data);
+                            const token = json.choices?.[0]?.delta?.content || json.response || '';
+                            if (token) {
+                                fullText += token;
+                                const displayText = stripThinkingTags(fullText);
+                                if (displayText) {
+                                    sendToRenderer(isFirst ? 'new-response' : 'update-response', displayText);
+                                    isFirst = false;
+                                }
+                            }
+                        } catch {
+                            /* ignore malformed */
+                        }
+                    }
+                }
+            } finally {
+                reader.releaseLock();
+            }
+        } else if (routed.chunks) {
+            for (const chunk of routed.chunks) {
+                fullText += chunk;
+                sendToRenderer(isFirst ? 'new-response' : 'update-response', fullText);
+                isFirst = false;
+            }
+        } else {
+            fullText = routed.text || '';
+            sendToRenderer('new-response', fullText);
+        }
+
+        const cleaned = stripThinkingTags(fullText).trim();
+        if (cleaned) {
+            textConversationHistory.push({ role: 'assistant', content: cleaned });
+            saveConversationTurn(transcription, cleaned);
+        }
+
+        providerManager.trackUsage('text', routed.providerName, routed.credentialId, { requests: 1, chars: cleaned.length });
+        sendToRenderer('update-status', 'Listening...');
+        console.log(`Text response completed via ${routed.providerName}/${routed.model}`);
+    } catch (error) {
+        console.error('Error calling text provider:', error);
+        sendToRenderer('update-status', 'Provider error: ' + error.message);
+    }
+}
+
+// Legacy Groq/Gemma fallbacks (kept for compatibility but not primary path)
+
+async function sendToGroq(transcription) {
+    const groqApiKey = getGroqApiKey();
+    if (!groqApiKey) return;
+    if (!transcription || transcription.trim() === '') return;
 
     const modelToUse = getModelForToday();
     if (!modelToUse) {
-        console.log('All Groq daily limits exhausted');
         sendToRenderer('update-status', 'Groq limits reached for today');
         return;
     }
 
-    console.log(`Sending to Groq (${modelToUse}):`, transcription.substring(0, 100) + '...');
-
-    groqConversationHistory.push({
-        role: 'user',
-        content: transcription.trim()
-    });
-
-    if (groqConversationHistory.length > 20) {
-        groqConversationHistory = groqConversationHistory.slice(-20);
-    }
+    textConversationHistory.push({ role: 'user', content: transcription.trim() });
+    if (textConversationHistory.length > 20) textConversationHistory = textConversationHistory.slice(-20);
 
     try {
         const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
             method: 'POST',
-            headers: {
-                'Authorization': `Bearer ${groqApiKey}`,
-                'Content-Type': 'application/json'
-            },
+            headers: { Authorization: `Bearer ${groqApiKey}`, 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 model: modelToUse,
-                messages: [
-                    { role: 'system', content: currentSystemPrompt || 'You are a helpful assistant.' },
-                    ...groqConversationHistory
-                ],
+                messages: [{ role: 'system', content: currentSystemPrompt || 'You are a helpful assistant.' }, ...textConversationHistory],
                 stream: true,
                 temperature: 0.7,
-                max_tokens: 1024
-            })
+                max_tokens: 1024,
+            }),
         });
 
         if (!response.ok) {
@@ -290,15 +360,12 @@ async function sendToGroq(transcription) {
         while (true) {
             const { done, value } = await reader.read();
             if (done) break;
-
             const chunk = decoder.decode(value, { stream: true });
             const lines = chunk.split('\n').filter(line => line.trim() !== '');
-
             for (const line of lines) {
                 if (line.startsWith('data: ')) {
                     const data = line.slice(6);
                     if (data === '[DONE]') continue;
-
                     try {
                         const json = JSON.parse(data);
                         const token = json.choices?.[0]?.delta?.content || '';
@@ -310,8 +377,8 @@ async function sendToGroq(transcription) {
                                 isFirst = false;
                             }
                         }
-                    } catch (parseError) {
-                        // Skip invalid JSON chunks
+                    } catch {
+                        /* ignore malformed */
                     }
                 }
             }
@@ -319,26 +386,15 @@ async function sendToGroq(transcription) {
 
         const cleanedResponse = stripThinkingTags(fullText);
         const modelKey = modelToUse.split('/').pop();
-
         const systemPromptChars = (currentSystemPrompt || 'You are a helpful assistant.').length;
-        const historyChars = groqConversationHistory.reduce((sum, msg) => sum + (msg.content || '').length, 0);
-        const inputChars = systemPromptChars + historyChars;
-        const outputChars = cleanedResponse.length;
-
-        incrementCharUsage('groq', modelKey, inputChars + outputChars);
+        const historyChars = textConversationHistory.reduce((sum, msg) => sum + (msg.content || '').length, 0);
+        incrementCharUsage('groq', modelKey, systemPromptChars + historyChars + cleanedResponse.length);
 
         if (cleanedResponse) {
-            groqConversationHistory.push({
-                role: 'assistant',
-                content: cleanedResponse
-            });
-
+            textConversationHistory.push({ role: 'assistant', content: cleanedResponse });
             saveConversationTurn(transcription, cleanedResponse);
         }
-
-        console.log(`Groq response completed (${modelToUse})`);
         sendToRenderer('update-status', 'Listening...');
-
     } catch (error) {
         console.error('Error calling Groq API:', error);
         sendToRenderer('update-status', 'Groq error: ' + error.message);
@@ -347,38 +403,23 @@ async function sendToGroq(transcription) {
 
 async function sendToGemma(transcription) {
     const apiKey = getApiKey();
-    if (!apiKey) {
-        console.log('No Gemini API key configured');
-        return;
-    }
+    if (!apiKey) return;
+    if (!transcription || transcription.trim() === '') return;
 
-    if (!transcription || transcription.trim() === '') {
-        console.log('Empty transcription, skipping Gemma');
-        return;
-    }
-
-    console.log('Sending to Gemma:', transcription.substring(0, 100) + '...');
-
-    groqConversationHistory.push({
-        role: 'user',
-        content: transcription.trim()
-    });
-
-    const trimmedHistory = trimConversationHistoryForGemma(groqConversationHistory, 42000);
+    textConversationHistory.push({ role: 'user', content: transcription.trim() });
+    const trimmedHistory = trimConversationHistoryForModel(textConversationHistory, 42000);
 
     try {
-        const ai = new GoogleGenAI({ apiKey: apiKey });
-
+        const ai = new GoogleGenAI({ apiKey });
         const messages = trimmedHistory.map(msg => ({
             role: msg.role === 'assistant' ? 'model' : 'user',
-            parts: [{ text: msg.content }]
+            parts: [{ text: msg.content }],
         }));
-
         const systemPrompt = currentSystemPrompt || 'You are a helpful assistant.';
         const messagesWithSystem = [
             { role: 'user', parts: [{ text: systemPrompt }] },
             { role: 'model', parts: [{ text: 'Understood. I will follow these instructions.' }] },
-            ...messages
+            ...messages,
         ];
 
         const response = await ai.models.generateContentStream({
@@ -388,7 +429,6 @@ async function sendToGemma(transcription) {
 
         let fullText = '';
         let isFirst = true;
-
         for await (const chunk of response) {
             const chunkText = chunk.text;
             if (chunkText) {
@@ -398,29 +438,15 @@ async function sendToGemma(transcription) {
             }
         }
 
-        const systemPromptChars = (currentSystemPrompt || 'You are a helpful assistant.').length;
-        const historyChars = trimmedHistory.reduce((sum, msg) => sum + (msg.content || '').length, 0);
-        const inputChars = systemPromptChars + historyChars;
-        const outputChars = fullText.length;
-
-        incrementCharUsage('gemini', 'gemma-3-27b-it', inputChars + outputChars);
+        const inputChars = systemPrompt.length + trimmedHistory.reduce((sum, msg) => sum + (msg.content || '').length, 0);
+        incrementCharUsage('gemini', 'gemma-3-27b-it', inputChars + fullText.length);
 
         if (fullText.trim()) {
-            groqConversationHistory.push({
-                role: 'assistant',
-                content: fullText.trim()
-            });
-
-            if (groqConversationHistory.length > 40) {
-                groqConversationHistory = groqConversationHistory.slice(-40);
-            }
-
+            textConversationHistory.push({ role: 'assistant', content: fullText.trim() });
+            if (textConversationHistory.length > 40) textConversationHistory = textConversationHistory.slice(-40);
             saveConversationTurn(transcription, fullText);
         }
-
-        console.log('Gemma response completed');
         sendToRenderer('update-status', 'Listening...');
-
     } catch (error) {
         console.error('Error calling Gemma API:', error);
         sendToRenderer('update-status', 'Gemma error: ' + error.message);
@@ -487,11 +513,7 @@ async function initializeGeminiSession(apiKey, customPrompt = '', profile = 'int
 
                     if (message.serverContent?.generationComplete) {
                         if (currentTranscription.trim() !== '') {
-                            if (hasGroqKey()) {
-                                sendToGroq(currentTranscription);
-                            } else {
-                                sendToGemma(currentTranscription);
-                            }
+                            sendToProviderText(currentTranscription);
                             currentTranscription = '';
                         }
                         messageBuffer = '';
@@ -776,6 +798,31 @@ async function sendAudioToGemini(base64Data, geminiSessionRef) {
     }
 }
 
+async function sendImageToProviderHttp(base64Data, prompt) {
+    try {
+        const result = await routeImage(base64Data, prompt);
+        let fullText = result.text || '';
+        let isFirst = true;
+
+        if (result.chunks) {
+            for (const chunk of result.chunks) {
+                fullText += chunk;
+                sendToRenderer(isFirst ? 'new-response' : 'update-response', fullText);
+                isFirst = false;
+            }
+        } else {
+            sendToRenderer('new-response', fullText);
+        }
+
+        saveScreenAnalysis(prompt, fullText, `${result.providerName}/${result.model}`);
+        return { success: true, text: fullText, model: result.model, provider: result.providerName };
+    } catch (error) {
+        console.error('Error routing image to provider:', error);
+        // Fallback to legacy Gemini HTTP
+        return sendImageToGeminiHttp(base64Data, prompt);
+    }
+}
+
 async function sendImageToGeminiHttp(base64Data, prompt) {
     // Get available model based on rate limits
     const model = getAvailableModel();
@@ -972,9 +1019,8 @@ function setupGeminiIpcHandlers(geminiSessionRef) {
                 return result;
             }
 
-            // Use HTTP API instead of realtime session
-            const result = await sendImageToGeminiHttp(data, prompt);
-            return result;
+            // Route via provider manager
+            return await sendImageToProviderHttp(data, prompt);
         } catch (error) {
             console.error('Error sending image:', error);
             return { success: false, error: error.message };
@@ -1011,13 +1057,7 @@ function setupGeminiIpcHandlers(geminiSessionRef) {
 
         try {
             console.log('Sending text message:', text);
-
-            if (hasGroqKey()) {
-                sendToGroq(text.trim());
-            } else {
-                sendToGemma(text.trim());
-            }
-
+            sendToProviderText(text.trim());
             await geminiSessionRef.current.sendRealtimeInput({ text: text.trim() });
             return { success: true };
         } catch (error) {
@@ -1109,13 +1149,44 @@ function setupGeminiIpcHandlers(geminiSessionRef) {
     ipcMain.handle('update-google-search-setting', async (event, enabled) => {
         try {
             console.log('Google Search setting updated to:', enabled);
-            // The setting is already saved in localStorage by the renderer
-            // This is just for logging/confirmation
             return { success: true };
         } catch (error) {
-            console.error('Error updating Google Search setting:', error);
             return { success: false, error: error.message };
         }
+    });
+
+    // ─── Provider Management IPC ──────────────────────────────────
+
+    ipcMain.handle('provider:get-all', async () => {
+        return {
+            credentials: providerManager.getAllCredentials(),
+            assignments: providerManager.getAssignments(),
+        };
+    });
+
+    ipcMain.handle('provider:add-credential', async (event, { provider, credential }) => {
+        const id = providerManager.addCredential(provider, credential);
+        return { success: true, id };
+    });
+
+    ipcMain.handle('provider:update-credential', async (event, { provider, id, updates }) => {
+        const ok = providerManager.updateCredential(provider, id, updates);
+        return { success: ok };
+    });
+
+    ipcMain.handle('provider:remove-credential', async (event, { provider, id }) => {
+        const ok = providerManager.removeCredential(provider, id);
+        return { success: ok };
+    });
+
+    ipcMain.handle('provider:set-assignment', async (event, { capability, provider, options }) => {
+        const ok = providerManager.setAssignment(capability, provider, options);
+        return { success: ok };
+    });
+
+    ipcMain.handle('provider:reset-usage', async () => {
+        providerManager.resetDailyUsage();
+        return { success: true };
     });
 }
 
@@ -1133,6 +1204,8 @@ module.exports = {
     stopMacOSAudioCapture,
     sendAudioToGemini,
     sendImageToGeminiHttp,
+    sendImageToProviderHttp,
+    sendToProviderText,
     setupGeminiIpcHandlers,
     formatSpeakerResults,
 };
